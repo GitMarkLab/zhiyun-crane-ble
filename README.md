@@ -78,6 +78,12 @@ then pan/tilt in mode 1; roll stays where it is.
   browser). Also scriptable: `GET /cmd?c=goto:PAN,TILT,ROLL` in degrees, an empty field leaves that axis
   alone. Closed loop on the angle registers; in tests the gimbal stopped within about 1-1.5° of the target.
 
+- **Flow**: a list of target angles with a pause after each, played in order (optionally endless).
+- **Blocks**: "go to angle", "move axis at speed for N s", "wait", "mode", "all to 0°", reordered by
+  drag and drop, repeated N times. Flow and blocks run in the browser and are stored there.
+- **Scan / connect / disconnect**: 5 s LE scan (Crane devices first), connect to any listed address,
+  and "disconnect" to leave the gimbal free for the phone app.
+
 ## Gamepad
 
 `crane_pad.py` reads a Linux joystick (`/dev/input/js0`, tested with an Xbox 360 pad) and drives the
