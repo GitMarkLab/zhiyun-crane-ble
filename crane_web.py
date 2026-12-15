@@ -7,7 +7,7 @@ Deadman: if the browser sends nothing for 0.4 s, all axes go back to centre.
 Object follow: phone camera via phonecam.py (scrcpy over adb), detection via the Objektfinder
 gateway (YOLOE, 127.0.0.1:8105), pan/tilt in mode 1 driven from the target's offset to the image centre.
 """
-import sys, time, json, threading, urllib.parse
+import os, sys, time, json, threading, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.argv = sys.argv[:1] + sys.argv[1:]
 import crane as C
@@ -23,6 +23,120 @@ PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8110
 lock = threading.Lock()
 state = {"ax": [0.0, 0.0, 0.0], "t": 0.0, "cmds": []}
 status = {"connected": False, "regs": {}}
+PAGE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "crane_page.html")
+py = {"running": False, "stop": False, "out": []}
+last_ang = {}
+
+
+# ---------- Python tab: small sandbox (AST whitelist, only the gimbal functions) ----------
+import ast
+PY_NODES = (ast.Module, ast.Expr, ast.Call, ast.Name, ast.Load, ast.Store, ast.Constant, ast.keyword,
+            ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare, ast.If, ast.For, ast.While, ast.Assign,
+            ast.AugAssign, ast.Pass, ast.Break, ast.Continue, ast.List, ast.Tuple, ast.IfExp,
+            ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow, ast.USub, ast.UAdd, ast.Not,
+            ast.And, ast.Or, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.JoinedStr, ast.FormattedValue)
+AXIS = {"pan": 0, "roll": 1, "tilt": 2}
+REG = {"pan": 0x22, "tilt": 0x24, "roll": 0x23}
+
+
+class PyStop(Exception):
+    pass
+
+
+def py_check():
+    if py["stop"]:
+        raise PyStop()
+    if not status["connected"]:
+        raise RuntimeError("Gimbal nicht verbunden")
+
+
+def py_sleep(sec):
+    end = time.time() + sec
+    while time.time() < end:
+        py_check(); time.sleep(0.05)
+
+
+def py_busy_wait():
+    py_sleep(1.0)
+    end = time.time() + 60
+    while status.get("home") and time.time() < end:
+        py_sleep(0.2)
+
+
+def py_goto(pan=None, tilt=None, roll=None):
+    f = lambda v: "" if v is None else "%g" % float(v)
+    with lock:
+        state["cmds"].append("goto:%s,%s,%s" % (f(pan), f(tilt), f(roll)))
+    py_busy_wait()
+
+
+def py_move(axis, speed, sec):
+    a = [0.0, 0.0, 0.0]; a[AXIS[str(axis)]] = max(-1.0, min(1.0, float(speed) / 100.0))
+    end = time.time() + float(sec)
+    try:
+        while time.time() < end:
+            py_check()
+            with lock:
+                state["ax"] = list(a); state["t"] = time.time()
+            time.sleep(0.05)
+    finally:
+        with lock:
+            state["ax"] = [0, 0, 0]; state["t"] = time.time()
+    time.sleep(0.3)
+
+
+def py_mode(m):
+    if int(m) not in (0, 1, 2):
+        raise ValueError("mode 0, 1 oder 2")
+    with lock:
+        state["cmds"].append("mode%d" % int(m))
+    py_sleep(0.8)
+
+
+def py_home():
+    with lock:
+        state["cmds"].append("homeall")
+    py_busy_wait()
+
+
+def py_angle(axis):
+    return last_ang.get(REG[str(axis)])
+
+
+def py_print(*a):
+    py["out"].append(" ".join(str(x) for x in a)); del py["out"][:-200]
+
+
+def py_range(*a):
+    r = range(*a)
+    if len(r) > 10000:
+        raise ValueError("range zu groß")
+    return r
+
+
+def py_run(src):
+    py["out"] = []; py["stop"] = False; py["running"] = True
+    try:
+        tree = ast.parse(src, "<dashboard>")
+        for n in ast.walk(tree):
+            if not isinstance(n, PY_NODES):
+                raise SyntaxError("nicht erlaubt: %s (Zeile %s)" % (type(n).__name__, getattr(n, "lineno", "?")))
+            if isinstance(n, ast.Name) and n.id.startswith("_"):
+                raise SyntaxError("nicht erlaubt: Name %s" % n.id)
+        env = {"__builtins__": {}, "goto": py_goto, "move": py_move, "wait": py_sleep, "mode": py_mode,
+               "home": py_home, "angle": py_angle, "print": py_print, "range": py_range, "abs": abs,
+               "min": min, "max": max, "round": round, "int": int, "float": float, "len": len, "str": str}
+        exec(compile(tree, "<dashboard>", "exec"), env)
+        py_print("— fertig —")
+    except PyStop:
+        py_print("— gestoppt —")
+    except Exception as e:
+        py_print("Fehler: %s: %s" % (type(e).__name__, e))
+    finally:
+        with lock:
+            state["ax"] = [0, 0, 0]
+        py["running"] = False
+
 ble = {"mac": C.MAC, "pause": False, "scan": [], "scanning": False}
 
 
@@ -53,129 +167,6 @@ def bt_scan():
     ble["scanning"] = False
 
 
-PAGE = """<!doctype html><html><head><meta charset=utf-8>
-<meta name=viewport content="width=device-width,initial-scale=1">
-<title>Crane</title><style>
-body{font-family:sans-serif;background:#111;color:#eee;margin:12px;max-width:640px}
-h2{margin:6px 0}.row{margin:10px 0}button{font-size:18px;padding:10px 14px;margin:3px;border-radius:8px;border:0;background:#333;color:#eee}
-button.on{background:#2a6}.stop{background:#a22}input[type=range]{width:100%;height:40px}
-.lbl{display:flex;justify-content:space-between}#st{font-family:monospace;white-space:pre;background:#222;padding:8px;border-radius:6px}
-.blk{background:#2b3b55;border-radius:8px;padding:8px 10px;margin:6px 0;cursor:grab}.blk.mv{background:#4a3a1a}.blk.wt{background:#333}.blk.md{background:#2a4a3a}
-.blk input,.blk select{font-size:16px;width:4em}.blk .x{float:right;cursor:pointer;padding:0 6px}
-table.sc td{padding:3px 8px}td.cr{color:#6f6;font-weight:bold}
-</style></head><body><h2>Zhiyun Crane</h2>
-<div class=row><span id=cst>...</span><br><button onclick="fetch('/scan')">🔍 Scan</button><button onclick="fetch('/connect')">Verbinden</button><button onclick="fetch('/disconnect')">Trennen (für Handy-App)</button>
-<div id=scl style="font-size:15px"></div></div>
-<div class=row><button onclick="cmd('run')">Run (Motoren an)</button><button class=stop onclick="if(confirm('Motoren aus? Kamera festhalten!'))cmd('stop')">Stop (Motoren aus)</button></div>
-<div class=row>Modus: <button id=m0 onclick="cmd('mode0')">0</button><button id=m1 onclick="cmd('mode1')">1 Follow</button><button id=m2 onclick="cmd('mode2')">2 Full</button></div>
-<div class=row><button onclick="cmd('homeall')">Alle Achsen auf 0° (Reset)</button> <button onclick="cmd('homestop')">Reset abbrechen</button></div>
-<div class=row>Ziel: Pan <input id=tp size=4 style="font-size:18px;width:4em"> Tilt <input id=tt size=4 style="font-size:18px;width:4em"> Roll <input id=tr size=4 style="font-size:18px;width:4em"> °
- <button onclick="go(tp.value,tt.value,tr.value)">Anfahren</button> <button onclick="takeCur()">aktuelle übernehmen</button>
- <div style="font-size:13px">leeres Feld = Achse bleibt; Roll fährt in Modus 2, Pan/Tilt in Modus 1</div></div>
-<div class=row id=slots></div>
-<h2>Ablauf (Flow)</h2>
-<div class=row style="font-size:14px">Schritte der Reihe nach anfahren: Pan / Tilt / Roll in °, dann Pause in s. Leeres Feld = Achse bleibt.</div>
-<div id=flow></div>
-<div class=row><button onclick="flowAdd(true)">+ aktuelle Lage</button><button onclick="flowAdd(false)">+ leerer Schritt</button>
- <label style="font-size:16px"><input type=checkbox id=floop> Endlos</label></div>
-<div class=row><button id=fplay onclick="flowRun()">▶ Ablauf starten</button><button class=stop onclick="flowStop()">■ Stopp</button> <span id=fstat></span></div>
-<h2>Blöcke</h2>
-<div class=row><button onclick="addB('goto')">+ Fahre zu</button><button onclick="addB('move')">+ Bewege</button><button onclick="addB('wait')">+ Warten</button><button onclick="addB('mode')">+ Modus</button><button onclick="addB('home')">+ Alle auf 0°</button></div>
-<div id=blist></div>
-<div class=row>Wiederholen <input id=brep type=number min=1 value=1 style="font-size:16px;width:3em">× &nbsp;<button id=bplay onclick="runBlocks()">▶ Blöcke starten</button><button class=stop onclick="flowStop()">■ Stopp</button><button onclick="BL=[];saveB();renderB()">Leeren</button> <span id=bstat></span></div>
-<div class=row style="font-size:13px">Blöcke ziehen zum Umsortieren. "Bewege" = Joystick mit Tempo (−100…100 %) für eine Zeit.</div>
-<div class=row>Tempo: <input id=gain type=range min=10 max=100 value=50 style="width:60%"> <span id=gv>50</span>%</div>
-<div id=axes></div>
-<div class=row id=st>...</div>
-<h2>Objekt folgen (Handy-Kamera)</h2>
-<div class=row><button id=bcam onclick="fset('cam')">Kamera an/aus</button><button id=bfol onclick="fset('on')">Folgen an/aus</button></div>
-<div class=row>Objekt: <input id=oname value="person" style="font-size:18px;width:9em"> <button onclick="fset('name='+encodeURIComponent(oname.value))">setzen</button>
- <span style="font-size:13px">(z. B. person, gesicht, tasse, katze; Ziel im Bild antippen)</span></div>
-<div class=row><button onclick="fset('rot')">Bild drehen 90°</button><button onclick="fset('sx')">Pan umkehren</button><button onclick="fset('sy')">Tilt umkehren</button></div>
-<div class=row>Folge-Tempo: <input id=fg type=range min=10 max=100 value=60 style="width:55%" onchange="fset('gain='+fg.value/100)"></div>
-<div class=row id=fst style="font-family:monospace">...</div>
-<img id=cam style="max-width:100%;border:1px solid #444" onclick="pick(event)">
-<script>
-const ax=[0,0,0],names=['Achse 1 = Pan (Modus 0, 1)','Achse 2 = Roll (nur Modus 2 Full)','Achse 3 = Tilt (Modus 1 Follow)'];
-let h='';for(let i=0;i<3;i++)h+=`<div class=row><div class=lbl><span>${names[i]} <button style='font-size:14px;padding:4px 10px' onclick="cmd('home${i}')">→ 0°</button></span><span id=v${i}>0</span></div>
-<input type=range min=-100 max=100 value=0 id=s${i}></div>`;document.getElementById('axes').innerHTML=h;
-const g=document.getElementById('gain');g.oninput=()=>gv.textContent=g.value;
-for(let i=0;i<3;i++){const s=document.getElementById('s'+i);
- s.oninput=()=>{ax[i]=s.value/100;document.getElementById('v'+i).textContent=s.value};
- const back=()=>{s.value=0;ax[i]=0;document.getElementById('v'+i).textContent=0};
- s.addEventListener('pointerup',back);s.addEventListener('touchend',back);s.addEventListener('pointercancel',back);}
-function cmd(c){fetch('/cmd?c='+c)}
-let cur=[null,null,null];
-function go(p,t,r){cmd('goto:'+[p,t,r].map(x=>String(x).trim().replace(',','.')).join(','))}
-function takeCur(){if(cur[0]!=null){tp.value=cur[0];tt.value=cur[1];tr.value=cur[2]}}
-function drawSlots(){const S=JSON.parse(localStorage.craneSlots||'{}');let h='Positionen: ';
- for(let i=1;i<=4;i++){const v=S[i];h+=`<button onclick="slotGo(${i})" ${v?'':'disabled'} title="${v?v.join(' / '):'leer'}">P${i}${v?' ('+v.map(x=>Math.round(x)).join('/')+')':''}</button><button style="font-size:13px;padding:4px 8px" onclick="slotSave(${i})">💾</button> `}
- slots.innerHTML=h}
-function slotSave(i){if(cur[0]==null)return;const S=JSON.parse(localStorage.craneSlots||'{}');S[i]=cur.slice();localStorage.craneSlots=JSON.stringify(S);drawSlots()}
-function slotGo(i){const v=JSON.parse(localStorage.craneSlots||'{}')[i];if(v)go(v[0],v[1],v[2])}
-drawSlots();
-let F=JSON.parse(localStorage.craneFlow||'[]'),frun=false,fidx=-1;
-function fsave(){localStorage.craneFlow=JSON.stringify(F)}
-function flowDraw(){let h='';const inp=(i,k,w)=>`<input value="${F[i][k]??''}" style="font-size:16px;width:${w}em" onchange="F[${i}][${k}]=this.value;fsave()">`;
- F.forEach((st,i)=>{h+=`<div class=row style="${i==fidx?'background:#264;border-radius:6px':''}">${i+1}. ${inp(i,0,3.5)} ${inp(i,1,3.5)} ${inp(i,2,3.5)} ° &nbsp;Pause ${inp(i,3,2.5)} s
-  <button style="font-size:14px;padding:4px 8px" onclick="flowMove(${i},-1)">↑</button><button style="font-size:14px;padding:4px 8px" onclick="flowMove(${i},1)">↓</button><button style="font-size:14px;padding:4px 8px" onclick="F.splice(${i},1);fsave();flowDraw()">✕</button></div>`});
- flow.innerHTML=h||'<div class=row style="font-size:14px">noch keine Schritte</div>'}
-function flowAdd(c){F.push(c&&cur[0]!=null?[cur[0],cur[1],cur[2],1]:['','','',1]);fsave();flowDraw()}
-function flowMove(i,d){const j=i+d;if(j<0||j>=F.length)return;[F[i],F[j]]=[F[j],F[i]];fsave();flowDraw()}
-const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-async function busy(){try{return (await (await fetch('/status')).json()).home!=''}catch(e){return true}}
-async function flowRun(){if(frun||!F.length)return;frun=true;fplay.className='on';
- do{for(fidx=0;fidx<F.length&&frun;fidx++){const st=F[fidx];flowDraw();fstat.textContent=`Schritt ${fidx+1}/${F.length}: fährt`;
-   go(st[0],st[1],st[2]);await sleep(1200);const t0=Date.now();while(frun&&await busy()&&Date.now()-t0<45000)await sleep(300);
-   const p=parseFloat(String(st[3]).replace(',','.'))||0;fstat.textContent=`Schritt ${fidx+1}/${F.length}: Pause ${p} s`;
-   const t1=Date.now();while(frun&&Date.now()-t1<p*1000)await sleep(100)}}while(frun&&floop.checked);
- frun=false;fidx=-1;fplay.className='';fstat.textContent='fertig';flowDraw()}
-function flowStop(){frun=false;cmd('homestop');fstat.textContent='gestoppt'}
-flowDraw();
-let BL=JSON.parse(localStorage.craneBlocks||'[]');
-function saveB(){localStorage.craneBlocks=JSON.stringify(BL)}
-function addB(t){const b={t};if(t=='goto'){b.p=cur[0]??0;b.ti=cur[1]??0;b.r='';}else if(t=='move'){b.ax=0;b.sp=30;b.sec=1}else if(t=='wait'){b.sec=1}else if(t=='mode'){b.m=1}
- BL.push(b);saveB();renderB()}
-function bi(i,k,w,v){return `<input value="${v??''}" style="width:${w}em" oninput="BL[${i}].${k}=this.value;saveB()">`}
-function renderB(){let h='';BL.forEach((b,i)=>{let c='',l='';
- if(b.t=='goto'){l='Fahre zu Pan '+bi(i,'p',3.5,b.p)+' Tilt '+bi(i,'ti',3.5,b.ti)+' Roll '+bi(i,'r',3.5,b.r)+' °'}
- else if(b.t=='move'){c='mv';l=`Bewege <select onchange="BL[${i}].ax=+this.value;saveB()">${['Pan','Roll','Tilt'].map((n,k)=>`<option value=${k} ${b.ax==k?'selected':''}>${n}</option>`).join('')}</select> Tempo `+bi(i,'sp',3,b.sp)+' % für '+bi(i,'sec',3,b.sec)+' s'}
- else if(b.t=='wait'){c='wt';l='Warten '+bi(i,'sec',3,b.sec)+' s'}
- else if(b.t=='mode'){c='md';l=`Modus <select onchange="BL[${i}].m=+this.value;saveB()">${['0 Pan','1 Follow','2 Full'].map((n,k)=>`<option value=${k} ${b.m==k?'selected':''}>${n}</option>`).join('')}</select>`}
- else {c='md';l='Alle Achsen auf 0°'}
- h+=`<div class="blk ${c}" draggable=true data-i=${i} style="${i==bidx?'outline:2px solid #6f6':''}"><span class=x onclick="BL.splice(${i},1);saveB();renderB()">✕</span>${i+1}. ${l}</div>`});
- blist.innerHTML=h||'<div class=row style="font-size:14px">noch keine Blöcke</div>';
- let dragI=null;blist.querySelectorAll('.blk').forEach(el=>{el.ondragstart=()=>{dragI=+el.dataset.i};el.ondragover=e=>e.preventDefault();
-  el.ondrop=e=>{e.preventDefault();const to=+el.dataset.i;if(dragI==null||dragI==to)return;const m=BL.splice(dragI,1)[0];BL.splice(to,0,m);saveB();renderB()}})}
-let bidx=-1;const num=x=>parseFloat(String(x).replace(',','.'))||0;
-async function waitIdle(){await sleep(1200);const t0=Date.now();while(frun&&await busy()&&Date.now()-t0<60000)await sleep(300)}
-async function runBlocks(){if(frun||!BL.length)return;frun=true;bplay.className='on';const n=Math.max(1,parseInt(brep.value)||1);
- for(let k=0;k<n&&frun;k++)for(bidx=0;bidx<BL.length&&frun;bidx++){const b=BL[bidx];renderB();bstat.textContent=`Runde ${k+1}/${n}, Block ${bidx+1}`;
-  if(b.t=='goto'){go(b.p,b.ti,b.r);await waitIdle()}
-  else if(b.t=='home'){cmd('homeall');await waitIdle()}
-  else if(b.t=='mode'){cmd('mode'+b.m);await sleep(800)}
-  else if(b.t=='wait'){const t=Date.now();while(frun&&Date.now()-t<num(b.sec)*1000)await sleep(100)}
-  else if(b.t=='move'){const a=[0,0,0];a[b.ax]=Math.max(-1,Math.min(1,num(b.sp)/100));const t=Date.now();
-   while(frun&&Date.now()-t<num(b.sec)*1000){fetch('/joy?a='+a.join(','));await sleep(80)}fetch('/joy?a=0,0,0');await sleep(300)}}
- frun=false;bidx=-1;bplay.className='';bstat.textContent='fertig';renderB()}
-renderB();
-function fset(c){fetch('/follow?'+c)}
-function pick(e){const r=cam.getBoundingClientRect();fetch('/follow?pick='+((e.clientX-r.left)/r.width).toFixed(3)+','+((e.clientY-r.top)/r.height).toFixed(3))}
-setInterval(async()=>{try{const f=await (await fetch('/fstatus')).json();
- bcam.className=f.cam?'on':'';bfol.className=f.on?'on':'';
- fst.textContent=`Kamera: ${f.cam?f.fps.toFixed(0)+' Bilder/s':'aus'}  Ziel: ${f.name}  ${f.err?'Abweichung '+f.err.map(x=>x.toFixed(2)).join('/'):'kein Ziel'}  Drehung ${f.rot}°  ${f.msg}`;
- if(f.cam&&!cam.src.includes('mjpg'))cam.src='/cam.mjpg?'+Date.now();if(!f.cam)cam.removeAttribute('src')}catch(e){}},700);
-setInterval(()=>{const k=g.value/100;if(ax.some(x=>x!=0))fetch('/joy?a='+ax.map(x=>(x*k).toFixed(2)).join(','))},120);
-setInterval(async()=>{try{const r=await (await fetch('/status')).json();
- const R=r.regs,f=x=>x==null?'-':(x>32767?x-65536:x)/100;
- if(R[34]!=null)cur=[f(R[34]),f(R[36]),f(R[35])];
- cst.textContent=(r.connected?'🟢 verbunden':r.pause?'⏸ getrennt (frei für die App)':'⚪ verbinde …')+'  '+r.mac+(r.scanning?'  · scanne …':'');
- if(r.scan&&r.scan.length)scl.innerHTML='<table class=sc>'+r.scan.map(d=>`<tr><td class="${d.crane?'cr':''}">${d.crane?'★ ':''}${d.name}</td><td>${d.addr}</td><td>${d.rssi!=null?d.rssi+' dBm':''}</td><td><button style="font-size:14px;padding:4px 10px" onclick="fetch('/connect?mac=${d.addr}')">verbinden</button></td></tr>`).join('')+'</table>';
- st.textContent=`BLE: ${r.connected?'verbunden':'getrennt'}\\nModus (27): ${R[39]}\\nStatus (07): ${R[7]}  Akku? (06): ${R[6]}\${r.home?'  RESET läuft: '+r.home:''}\nPan (22): ${f(R[34])}°  Tilt (24): ${f(R[36])}°  Roll (23): ${f(R[35])}°`;
- for(let m=0;m<3;m++)document.getElementById('m'+m).className=R[39]==m?'on':''}catch(e){}},500);
-</script></body></html>"""
-
-
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
@@ -185,11 +176,23 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store"); self.send_header("Content-Length", str(len(b)))
         self.end_headers(); self.wfile.write(b)
 
+    def do_POST(self):
+        p = self.path.partition("?")[0]
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0)).decode("utf-8", "replace")
+        if p == "/py":
+            if py["running"]:
+                self._send(json.dumps({"error": "läuft schon"}))
+            else:
+                threading.Thread(target=py_run, args=(body,), daemon=True).start()
+                self._send("{}")
+        else:
+            self._send("{}")
+
     def do_GET(self):
         p, _, q = self.path.partition("?")
         args = dict(x.split("=", 1) for x in q.split("&") if "=" in x)
         if p == "/":
-            self._send(PAGE, "text/html; charset=utf-8")
+            self._send(open(PAGE_FILE, encoding="utf-8").read(), "text/html; charset=utf-8")
         elif p == "/joy":
             try:
                 v = [max(-1.0, min(1.0, float(x))) for x in args.get("a", "").split(",")][:3]
@@ -246,7 +249,8 @@ class H(BaseHTTPRequestHandler):
         elif p == "/status":
             with lock:
                 self._send(json.dumps({"connected": status["connected"], "regs": status["regs"], "home": status.get("home", ""),
-                                       "mac": ble["mac"], "pause": ble["pause"], "scan": ble["scan"], "scanning": ble["scanning"]}))
+                                       "mac": ble["mac"], "pause": ble["pause"], "scan": ble["scan"], "scanning": ble["scanning"],
+                                       "py": {"running": py["running"], "out": py["out"][-60:]}}))
         elif p == "/scan":
             if not ble["scanning"]:
                 threading.Thread(target=bt_scan, daemon=True).start()
@@ -256,6 +260,11 @@ class H(BaseHTTPRequestHandler):
             if len(mac) == 17:
                 ble["mac"] = mac
             ble["pause"] = False
+            self._send("{}")
+        elif p == "/pystop":
+            py["stop"] = True
+            with lock:
+                state["cmds"].append("homestop")
             self._send("{}")
         elif p == "/disconnect":
             ble["pause"] = True
@@ -361,6 +370,7 @@ def ble_loop():
                         r = c.regs.pop(hm["reg"], (0, None))[1]   # pop: only act on fresh readings
                         if r is not None:
                             now = time.time(); ang = (r - 65536 if r > 32767 else r) / 100.0
+                            last_ang[hm["reg"]] = ang; last_ang[-hm["reg"]] = r
                             if "lt" in hm and now - hm["lt"] > 0.02:     # angular speed from consecutive readings
                                 hm["vel"] = 0.6 * hm.get("vel", 0.0) + 0.4 * (ang - hm["la"]) / (now - hm["lt"])
                             hm["la"], hm["lt"] = ang, now
@@ -400,6 +410,12 @@ def ble_loop():
                 c.pump(0.05)
                 with lock:
                     status["regs"] = {k: val for k, (cm, val) in c.regs.items()}
+                    for k in (0x22, 0x23, 0x24):
+                        if k in c.regs:
+                            rv = c.regs[k][1]; last_ang[k] = (rv - 65536 if rv > 32767 else rv) / 100.0
+                            last_ang[-k] = rv
+                        elif -k in last_ang:              # popped by the goto controller: keep showing the last value
+                            status["regs"][k] = last_ang[-k]
                 if ble["pause"] or ble["mac"] != mac_now:
                     raise RuntimeError("getrennt (Knopf)" if ble["pause"] else "anderes Gerät")
                 if not c.prop("Connected"):

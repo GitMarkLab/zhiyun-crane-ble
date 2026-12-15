@@ -79,9 +79,17 @@ then pan/tilt in mode 1; roll stays where it is.
   alone. Closed loop on the angle registers with delay compensation (the angle is predicted ~0.35 s ahead
   from its measured speed, because BLE + gimbal smoothing lag): targets reached in 4-7 s within ~0.5°.
 
-- **Flow**: a list of target angles with a pause after each, played in order (optionally endless).
-- **Blocks**: "go to angle", "move axis at speed for N s", "wait", "mode", "all to 0°", reordered by
-  drag and drop, repeated N times. Flow and blocks run in the browser and are stored there.
+- The page (`crane_page.html`, served by `crane_web.py`) has tabs:
+  - **Blocks**: "go to angle", "move axis at speed for N s", "wait", "mode", "all to 0°" in a list,
+    reordered by drag and drop, repeated N times.
+  - **Flow**: the same steps as nodes on a canvas, wired in order from left to right (LabVIEW style).
+  - **Python**: a text editor with a palette of functions (tap or drag them in):
+    `goto(pan=, tilt=, roll=)`, `move("pan"|"tilt"|"roll", speed_percent, seconds)`, `wait(s)`,
+    `mode(0|1|2)`, `home()`, `angle("pan")`, `print()`, plus `for`/`while`/`if` and `range`.
+    The code runs on the server in a small sandbox: the AST is checked against a whitelist (no
+    imports, no attribute access, no names starting with `_`) and only these functions are
+    available. Blocks and flows can be exported to Python with one button.
+  Blocks, flows and the Python text are stored in the browser (localStorage).
 - **Scan / connect / disconnect**: 5 s LE scan (Crane devices first), connect to any listed address,
   and "disconnect" to leave the gimbal free for the phone app.
 
