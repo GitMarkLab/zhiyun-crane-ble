@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+# never publish: app binaries, signing keys, raw radio captures, bugreports
+*.apk
+*.keystore
+*.btsnoop
+*btsnoop*.log
+bugreport*
+*.zip
+*.ptz
+*.log
+*.pdf
