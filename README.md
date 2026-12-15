@@ -74,6 +74,24 @@ then pan/tilt in mode 1; roll stays where it is.
   adapt `detect()` to your own). Pan/tilt follow the target's offset from the image centre in mode 1,
   with dead zone and speed limit; buttons to rotate the image and to reverse pan/tilt.
   Not yet tested with the phone mounted on the gimbal.
+- **Go to angle**: target fields for pan/tilt/roll and four stored positions (P1-P4, kept in the
+  browser). Also scriptable: `GET /cmd?c=goto:PAN,TILT,ROLL` in degrees, an empty field leaves that axis
+  alone. Closed loop on the angle registers; in tests the gimbal stopped within about 1-1.5° of the target.
+
+## Gamepad
+
+`crane_pad.py` reads a Linux joystick (`/dev/input/js0`, tested with an Xbox 360 pad) and drives the
+gimbal through the running dashboard: left stick forward/back = pan, left/right = tilt, full speed by
+default and RB held = slow; A / X / Y = mode 1 / 0 / 2 (roll on the stick in mode 2), B = all axes to 0°.
+Unplugging the pad stops the gimbal; the script waits for it to come back.
+
+## Notes from testing
+
+- Pan via the joystick was much slower than tilt (about 9 °/s vs. more than 50 °/s), even with the
+  control rate at its maximum. Cause unknown.
+- The BLE link dropped every few seconds (link supervision timeout) with the gimbal 1 m from a cheap
+  USB Bluetooth adapter, and was stable with the gimbal right next to it: use a good adapter or a USB
+  extension cable.
 
 ## Prior work
 

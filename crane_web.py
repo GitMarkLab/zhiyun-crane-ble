@@ -35,6 +35,10 @@ button.on{background:#2a6}.stop{background:#a22}input[type=range]{width:100%;hei
 <div class=row><button onclick="cmd('run')">Run (Motoren an)</button><button class=stop onclick="if(confirm('Motoren aus? Kamera festhalten!'))cmd('stop')">Stop (Motoren aus)</button></div>
 <div class=row>Modus: <button id=m0 onclick="cmd('mode0')">0</button><button id=m1 onclick="cmd('mode1')">1 Follow</button><button id=m2 onclick="cmd('mode2')">2 Full</button></div>
 <div class=row><button onclick="cmd('homeall')">Alle Achsen auf 0° (Reset)</button> <button onclick="cmd('homestop')">Reset abbrechen</button></div>
+<div class=row>Ziel: Pan <input id=tp size=4 style="font-size:18px;width:4em"> Tilt <input id=tt size=4 style="font-size:18px;width:4em"> Roll <input id=tr size=4 style="font-size:18px;width:4em"> °
+ <button onclick="go(tp.value,tt.value,tr.value)">Anfahren</button> <button onclick="takeCur()">aktuelle übernehmen</button>
+ <div style="font-size:13px">leeres Feld = Achse bleibt; Roll fährt in Modus 2, Pan/Tilt in Modus 1</div></div>
+<div class=row id=slots></div>
 <div class=row>Tempo: <input id=gain type=range min=10 max=100 value=50 style="width:60%"> <span id=gv>50</span>%</div>
 <div id=axes></div>
 <div class=row id=st>...</div>
@@ -56,6 +60,15 @@ for(let i=0;i<3;i++){const s=document.getElementById('s'+i);
  const back=()=>{s.value=0;ax[i]=0;document.getElementById('v'+i).textContent=0};
  s.addEventListener('pointerup',back);s.addEventListener('touchend',back);s.addEventListener('pointercancel',back);}
 function cmd(c){fetch('/cmd?c='+c)}
+let cur=[null,null,null];
+function go(p,t,r){cmd('goto:'+[p,t,r].map(x=>String(x).trim().replace(',','.')).join(','))}
+function takeCur(){if(cur[0]!=null){tp.value=cur[0];tt.value=cur[1];tr.value=cur[2]}}
+function drawSlots(){const S=JSON.parse(localStorage.craneSlots||'{}');let h='Positionen: ';
+ for(let i=1;i<=4;i++){const v=S[i];h+=`<button onclick="slotGo(${i})" ${v?'':'disabled'} title="${v?v.join(' / '):'leer'}">P${i}${v?' ('+v.map(x=>Math.round(x)).join('/')+')':''}</button><button style="font-size:13px;padding:4px 8px" onclick="slotSave(${i})">💾</button> `}
+ slots.innerHTML=h}
+function slotSave(i){if(cur[0]==null)return;const S=JSON.parse(localStorage.craneSlots||'{}');S[i]=cur.slice();localStorage.craneSlots=JSON.stringify(S);drawSlots()}
+function slotGo(i){const v=JSON.parse(localStorage.craneSlots||'{}')[i];if(v)go(v[0],v[1],v[2])}
+drawSlots();
 function fset(c){fetch('/follow?'+c)}
 function pick(e){const r=cam.getBoundingClientRect();fetch('/follow?pick='+((e.clientX-r.left)/r.width).toFixed(3)+','+((e.clientY-r.top)/r.height).toFixed(3))}
 setInterval(async()=>{try{const f=await (await fetch('/fstatus')).json();
@@ -65,6 +78,7 @@ setInterval(async()=>{try{const f=await (await fetch('/fstatus')).json();
 setInterval(()=>{const k=g.value/100;if(ax.some(x=>x!=0))fetch('/joy?a='+ax.map(x=>(x*k).toFixed(2)).join(','))},120);
 setInterval(async()=>{try{const r=await (await fetch('/status')).json();
  const R=r.regs,f=x=>x==null?'-':(x>32767?x-65536:x)/100;
+ if(R[34]!=null)cur=[f(R[34]),f(R[36]),f(R[35])];
  st.textContent=`BLE: ${r.connected?'verbunden':'getrennt'}\\nModus (27): ${R[39]}\\nStatus (07): ${R[7]}  Akku? (06): ${R[6]}\${r.home?'  RESET läuft: '+r.home:''}\nPan (22): ${f(R[34])}°  Tilt (24): ${f(R[36])}°  Roll (23): ${f(R[35])}°`;
  for(let m=0;m<3;m++)document.getElementById('m'+m).className=R[39]==m?'on':''}catch(e){}},500);
 </script></body></html>"""
@@ -201,7 +215,7 @@ def ble_loop():
     while True:
         try:
             c = C.Crane(); c.verbose = False; status["connected"] = True
-            n = 0; last_poll = 0; polls = [0x27, 0x22, 0x24, 0x07, 0x23, 0x06]; pi = 0
+            n = 0; last_poll = 0; last_move = 0; polls = [0x27, 0x22, 0x24, 0x07, 0x23, 0x06]; pi = 0
             # homing: axis index -> (angle register, sign joystick->angle, mode it needs)
             HOME = {0: (0x22, +1, (0, 1)), 1: (0x23, -1, (2,)), 2: (0x24, +1, (1,))}
             queue = []; hm = None
@@ -210,26 +224,34 @@ def ble_loop():
                     ax = list(state["ax"]) if time.time() - state["t"] < 0.4 else [0, 0, 0]
                     cmds, state["cmds"] = state["cmds"], []
                 for k in list(cmds):
-                    if k.startswith("home"):
+                    if k.startswith("goto:"):                # goto:PAN,TILT,ROLL in degrees, empty field = leave that axis
+                        cmds.remove(k); f = (k[5:].split(",") + ["", "", ""])[:3]; q = []
+                        try:
+                            if f[2].strip(): q.append((1, float(f[2])))     # roll first (needs mode 2)
+                            if f[0].strip(): q.append((0, float(f[0])))
+                            if f[1].strip(): q.append((2, float(f[1])))
+                        except ValueError: q = []
+                        queue = q; hm = None
+                    elif k.startswith("home"):
                         cmds.remove(k)
                         if k == "homestop": queue = []; hm = None
-                        elif k == "homeall": queue = [1, 0, 2]; hm = None   # roll first (mode 2), then pan + tilt in mode 1
-                        elif k[4:] in ("0", "1", "2"): queue = [int(k[4:])]; hm = None
+                        elif k == "homeall": queue = [(1, 0.0), (0, 0.0), (2, 0.0)]; hm = None   # roll first (mode 2), then pan + tilt in mode 1
+                        elif k[4:] in ("0", "1", "2"): queue = [(int(k[4:]), 0.0)]; hm = None
                 if hm is None and queue:
-                    a = queue.pop(0); reg, sg, modes = HOME[a]
+                    a, tgt = queue.pop(0); reg, sg, modes = HOME[a]
                     cur = c.regs.get(0x27, (0, None))[1]
                     if cur not in modes:           # switch to the mode this axis works in
                         f = C.frame(0x81, 0x27, modes[-1])
                         for _ in range(3): c.send(f); c.pump(0.15)
                     c.regs.pop(reg, None)
-                    hm = {"a": a, "reg": reg, "sg": sg, "until": time.time() + 12, "ok": 0, "t0": time.time()}
+                    hm = {"a": a, "reg": reg, "sg": sg, "tgt": tgt, "until": time.time() + 12, "ok": 0, "t0": time.time()}
                 if hm is not None:
                     if any(ax) and state["t"] > hm["t0"]:   # user moves a slider after reset started -> cancel
                         queue = []; hm = None
                     else:
                         r = c.regs.get(hm["reg"], (0, None))[1]
                         if r is not None:
-                            err = (r - 65536 if r > 32767 else r) / 100.0
+                            err = (r - 65536 if r > 32767 else r) / 100.0 - hm["tgt"]
                             u = max(-0.4, min(0.4, -hm["sg"] * 0.04 * err))
                             if abs(err) > 0.4 and abs(u) < 0.08: u = 0.08 if u > 0 else -0.08
                             if abs(err) <= 0.4: u = 0; hm["ok"] += 1
@@ -250,7 +272,9 @@ def ble_loop():
                     for _ in range(3 if f else 0):
                         c.send(f); c.pump(0.15)
                 pr = (1, 2) if n % 2 == 0 else (2, 3); n += 1
-                c.send(C.frame(0x10, pr[0], v(ax[pr[0] - 1])) + C.frame(0x10, pr[1], v(ax[pr[1] - 1])))
+                if any(ax): last_move = time.time()
+                if time.time() - last_move < 1.0 or n % 10 in (0, 5):   # idle: every 5th frame, alternating pairs (1,2)/(2,3) so pan gets centre too
+                    c.send(C.frame(0x10, pr[0], v(ax[pr[0] - 1])) + C.frame(0x10, pr[1], v(ax[pr[1] - 1])))
                 if hm is not None and n % 2 == 0:
                     c.send(C.frame(0x01, hm["reg"]))
                 elif time.time() - last_poll > 0.15:
@@ -260,7 +284,7 @@ def ble_loop():
                     status["regs"] = {k: val for k, (cm, val) in c.regs.items()}
                 if not c.prop("Connected"):
                     raise RuntimeError("disconnected")
-        except Exception as e:
+        except (Exception, SystemExit) as e:    # crane.py sys.exit()s on BLE setup errors: retry instead
             status["connected"] = False
             print("BLE:", e, flush=True)
             try: c.close()

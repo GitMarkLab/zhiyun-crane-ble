@@ -63,6 +63,25 @@ Read-only registers (read with `06 01 REG 00 00`):
 | `02` | `0x0500` (version?) |
 | `04` | `0x00A0` |
 
+### Settings registers (Zhiyun Assistant "Settings" page)
+
+Captured from the app, then verified by writing distinct values from Linux and reading them back in the app.
+Write with `06 81 REG VAL`; the app sends `06 C1 05 A1 51` afterwards, which is most likely "save". Values written without it
+are live but (presumably) lost at power-off. Axis order for each triple: pitch (tilt), roll, pan.
+
+| Reg | setting | unit / range |
+|---|---|---|
+| `5B` `5C` `5D` | control dead zone | 1/100 ° (default 200 / 500 / 500 = 2.0 / 5.0 / 5.0°) |
+| `5E` `5F` `60` | following rate | 1/100 °/s, max 12000 = 120 °/s (higher values are ignored) |
+| `61` `62` `63` | degree of smoothness | plain number (default 100) |
+| `64` `65` `66` | control rate (joystick speed) | 1/100 °/s, max 10000 = 100 °/s (higher values are ignored) |
+| `67` | 0 (probably the joystick reverse switches) | not tested |
+| `68` | 2 (probably camera manufacturer, app showed "Sony") | not tested |
+| `69` | electric motor intensity | 2 = "Strong" (seen when the app changed it from 1 to 2; probably 0 weak, 1 medium) |
+
+The gimbal has no "go to angle" command that we know of: only speed via the joystick registers.
+`crane_web.py` closes the loop itself on the angle registers (see README).
+
 ## USB (CP2102, 115200 8N1)
 
 Seen between Zhiyun Gimbal Tools v1.52 and the gimbal (with `tools/com_spy.py` on a com0com pair):
