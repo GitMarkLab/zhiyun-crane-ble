@@ -358,16 +358,23 @@ def ble_loop():
                     if any(ax) and state["t"] > hm["t0"]:   # user moves a slider after reset started -> cancel
                         queue = []; hm = None
                     else:
-                        r = c.regs.get(hm["reg"], (0, None))[1]
+                        r = c.regs.pop(hm["reg"], (0, None))[1]   # pop: only act on fresh readings
                         if r is not None:
-                            err = (r - 65536 if r > 32767 else r) / 100.0 - hm["tgt"]
-                            u = max(-0.4, min(0.4, -hm["sg"] * 0.04 * err))
-                            umin = 0.05 if hm["a"] == 0 else 0.08   # pan already moves ~4 deg/s at 0.05
-                            tol = 0.6 if hm["a"] == 0 else 0.4
-                            if abs(err) > tol and abs(u) < umin: u = umin if u > 0 else -umin
-                            if abs(err) <= tol: u = 0; hm["ok"] += 1
+                            now = time.time(); ang = (r - 65536 if r > 32767 else r) / 100.0
+                            if "lt" in hm and now - hm["lt"] > 0.02:     # angular speed from consecutive readings
+                                hm["vel"] = 0.6 * hm.get("vel", 0.0) + 0.4 * (ang - hm["la"]) / (now - hm["lt"])
+                            hm["la"], hm["lt"] = ang, now
+                            err = ang - hm["tgt"]
+                            # predict where we will be after the BLE + gimbal delay (~0.35 s): avoids overshoot
+                            ep = err + hm.get("vel", 0.0) * 0.35
+                            u = max(-0.4, min(0.4, -hm["sg"] * 0.03 * ep))
+                            umin = 0.05 if hm["a"] == 0 else 0.03     # tilt/roll are fast: tiny minimum
+                            tol = 0.6 if hm["a"] == 0 else 0.8         # tilt reading wobbles ~1 deg under load
+                            if abs(ep) > tol and abs(u) < umin: u = umin if u > 0 else -umin
+                            if abs(err) <= tol and abs(ep) <= tol: u = 0; hm["ok"] += 1
                             else: hm["ok"] = 0
-                            ax[hm["a"]] = u
+                            hm["u"] = u
+                        ax[hm["a"]] = hm.get("u", 0.0)
                         if hm["ok"] >= 3 or time.time() > hm["until"]:
                             hm = None
                 if follow["on"] and hm is None and not any(ax) and time.time() - follow["t"] < 0.5 and follow["err"]:

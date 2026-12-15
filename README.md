@@ -76,7 +76,8 @@ then pan/tilt in mode 1; roll stays where it is.
   Not yet tested with the phone mounted on the gimbal.
 - **Go to angle**: target fields for pan/tilt/roll and four stored positions (P1-P4, kept in the
   browser). Also scriptable: `GET /cmd?c=goto:PAN,TILT,ROLL` in degrees, an empty field leaves that axis
-  alone. Closed loop on the angle registers; in tests the gimbal stopped within about 1-1.5° of the target.
+  alone. Closed loop on the angle registers with delay compensation (the angle is predicted ~0.35 s ahead
+  from its measured speed, because BLE + gimbal smoothing lag): targets reached in 4-7 s within ~0.5°.
 
 - **Flow**: a list of target angles with a pause after each, played in order (optionally endless).
 - **Blocks**: "go to angle", "move axis at speed for N s", "wait", "mode", "all to 0°", reordered by
