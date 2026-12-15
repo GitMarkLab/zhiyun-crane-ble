@@ -32,11 +32,18 @@ def find_mac():
     if MAC:
         return MAC
     om = dbus.Interface(bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
-    for path, ifs in om.GetManagedObjects().items():
-        d = ifs.get("org.bluez.Device1")
-        if d and str(d.get("Name", "")).startswith("Crane"):
-            return str(d["Address"])
-    sys.exit("no Crane found: scan with bluetoothctl first, or set CRANE_MAC")
+    ad = dbus.Interface(bus.get_object("org.bluez", "/org/bluez/hci0"), "org.bluez.Adapter1")
+    for attempt in range(2):
+        for path, ifs in om.GetManagedObjects().items():
+            d = ifs.get("org.bluez.Device1")
+            if d and str(d.get("Name", d.get("Alias", ""))).startswith("Crane"):
+                return str(d["Address"])
+        if attempt == 0:                          # not known yet: scan for 8 s
+            print("scanning for the gimbal ...", flush=True)
+            ad.StartDiscovery(); loop = GLib.MainLoop(); GLib.timeout_add(8000, loop.quit); loop.run()
+            try: ad.StopDiscovery()
+            except dbus.DBusException: pass
+    sys.exit("no Crane found: is it on and not connected to the phone app? Or set CRANE_MAC")
 
 
 def crc16(d, c=0):
