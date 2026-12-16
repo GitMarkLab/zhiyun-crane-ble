@@ -35,6 +35,57 @@ then `adb bugreport br.zip` and take `FS/data/log/bt/btsnoop_hci.log` from the z
 `tools/parse_crane.py btsnoop_hci.log` prints the gimbal writes/notifications with timestamps.
 Do one app action at a time and note the clock time; that makes each command easy to find.
 
+## Install and start the web interface
+
+**What goes where:** the four files must sit together in **one folder** (any folder, e.g.
+`~/crane/`), because `crane_web.py` imports `crane.py` and loads `crane_page.html` from its own folder:
+
+```
+~/crane/
+├── crane.py          # BLE layer (required)
+├── crane_web.py      # web server (required)
+├── crane_page.html   # the page (required)
+├── crane_pad.py      # optional: gamepad
+└── phonecam.py       # optional: phone camera for the "Follow" tab
+```
+
+The simplest way is to clone the repo and run it from there:
+
+```bash
+git clone https://github.com/<you>/zhiyun-crane-ble.git ~/crane
+cd ~/crane
+```
+
+**Requirements** (Linux with a Bluetooth LE adapter, tested on Ubuntu 22.04 / Jetson):
+
+```bash
+sudo apt install bluez python3-dbus python3-gi     # BlueZ + Python D-Bus/GLib bindings
+# optional, only for the "Follow" tab:
+sudo apt install python3-numpy python3-opencv scrcpy adb
+```
+
+No root is needed at runtime; the user only has to be allowed to use Bluetooth via BlueZ
+(normal desktop users are).
+
+**Start:**
+
+1. Switch the gimbal on. Disconnect it from the phone app (only one BLE connection at a time).
+2. Run the server from the folder:
+   ```bash
+   cd ~/crane
+   python3 crane_web.py 8110          # port is optional, default 8110
+   ```
+   To keep it running after logout: `nohup python3 crane_web.py 8110 > crane_web.log 2>&1 &`
+3. Open `http://localhost:8110/` (or `http://<ip-of-the-linux-machine>:8110/` from a phone/PC in the
+   same network). Press **Scan**, then **verbinden** next to the `Crane…` entry. The status line
+   shows mode, motors, battery and the three angles once it is connected.
+4. Optional gamepad, in a second terminal (needs the dashboard running):
+   ```bash
+   python3 crane_pad.py               # reads /dev/input/js0, sends to http://127.0.0.1:8110
+   ```
+
+Stop with Ctrl+C (or `kill` the process). The page has no login: run it only in a network you trust.
+
 ## Quick start
 
 Linux with **BlueZ** and the Python `dbus`/`PyGObject` bindings.

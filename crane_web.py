@@ -12,8 +12,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.argv = sys.argv[:1] + sys.argv[1:]
 import crane as C
 import base64, urllib.request
-import numpy as np
-import cv2
+try:                     # only needed for the optional object-follow tab
+    import numpy as np
+    import cv2
+except ImportError:
+    np = cv2 = None
 
 follow = {"cam": False, "on": False, "name": "person", "rot": 0, "sx": 1, "sy": 1, "gain": 0.6,
           "pick": None, "target": None, "boxes": [], "err": None, "t": 0.0, "jpg": None, "fps": 0.0, "msg": ""}
@@ -211,7 +214,10 @@ class H(BaseHTTPRequestHandler):
                 if "cam" in q:
                     follow["cam"] = not follow["cam"]
                     if follow["cam"] and cam is None:
-                        import phonecam; cam = phonecam.PhoneCam()
+                        try:
+                            import phonecam; cam = phonecam.PhoneCam()
+                        except ImportError as e:
+                            follow["cam"] = False; self._send(json.dumps({"error": "follow needs numpy + opencv: %s" % e})); return
                         threading.Thread(target=detect_loop, daemon=True).start()
                     if not follow["cam"]:
                         follow["on"] = False
