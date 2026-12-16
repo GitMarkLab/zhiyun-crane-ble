@@ -93,6 +93,18 @@ then pan/tilt in mode 1; roll stays where it is.
 - **Scan / connect / disconnect**: 5 s LE scan (Crane devices first), connect to any listed address,
   and "disconnect" to leave the gimbal free for the phone app.
 
+### Screenshots
+
+| Control | Blocks |
+|---|---|
+| ![Control tab](docs/img/tab_control.jpg) | ![Blocks tab](docs/img/tab_blocks.jpg) |
+| **Flow** | **Python** |
+| ![Flow tab](docs/img/tab_flow.jpg) | ![Python tab](docs/img/tab_python.jpg) |
+
+Scan and connect (address masked):
+
+![Scan / connect](docs/img/connect.jpg)
+
 ## Gamepad
 
 `crane_pad.py` reads a Linux joystick (`/dev/input/js0`, tested with an Xbox 360 pad) and drives the
